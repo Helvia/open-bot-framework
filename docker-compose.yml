@@ -1,45 +1,72 @@
+# One container runs API + worker + gateway. Existing Kafka must be reachable
+# from inside this container, including every advertised broker address.
 services:
-  app:
-    build: .
-    ports:
-      - "1986:1986"
-      - "1992:1992"
-    env_file:
-      - .env
-    environment:
-      TYPEORM_HOST: postgres
-      TYPEORM_PASSWORD: postgres
-      REDIS_URI: redis://redis:6379
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
+    app:
+        image: obf:local
+        build: .
+        init: true
+        stop_grace_period: 60s
+        ports:
+            - '1986:1986'
+            - '1992:1992'
+        env_file:
+            - .env
+        environment:
+            API_PORT: 1986
+            GATEWAY_HEALTH_PORT: 1987
+            WORKER_HEALTH_PORT: 1988
+            SOCKET_PORT: 1992
+            TYPEORM_HOST: postgres
+            TYPEORM_PASSWORD: postgres
+            REDIS_URI: redis://redis:6379
+            KAFKA_BROKERS: ${KAFKA_BROKERS:?Set reachable Kafka brokers in .env}
+            KAFKA_DISPATCH_TOPIC: ${KAFKA_DISPATCH_TOPIC:?Provision and set the Kafka topic}
+            DIRECTLINE_HOST: ${DIRECTLINE_HOST:?Set the API URL reachable by the bot}
+            DIRECTLINE_SOCKET_URL: ${DIRECTLINE_SOCKET_URL:?Set the public WebSocket URL}
+            MAX_WS_CONNECTIONS: ${MAX_WS_CONNECTIONS:-600}
+        depends_on:
+            postgres:
+                condition: service_healthy
+            redis:
+                condition: service_healthy
+        healthcheck:
+            test:
+                [
+                    'CMD',
+                    'node',
+                    '-e',
+                    "fetch('http://127.0.0.1:1986/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+                ]
+            interval: 5s
+            timeout: 3s
+            start_period: 60s
+            retries: 5
 
-  postgres:
-    image: postgres:16-alpine
-    environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: obf
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
-      interval: 5s
-      timeout: 5s
-      retries: 5
+    postgres:
+        image: postgres:16-alpine
+        environment:
+            POSTGRES_USER: postgres
+            POSTGRES_PASSWORD: postgres
+            POSTGRES_DB: obf
+        volumes:
+            - postgres_data:/var/lib/postgresql/data
+        healthcheck:
+            test: ['CMD-SHELL', 'pg_isready -U postgres']
+            interval: 5s
+            timeout: 5s
+            retries: 5
 
-  redis:
-    image: redis:7-alpine
-    volumes:
-      - redis_data:/data
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 5s
-      retries: 5
+    redis:
+        image: redis:7-alpine
+        command: ['redis-server', '--appendonly', 'yes', '--appendfsync', 'always', '--maxmemory-policy', 'noeviction']
+        volumes:
+            - redis_data:/data
+        healthcheck:
+            test: ['CMD', 'redis-cli', 'ping']
+            interval: 5s
+            timeout: 5s
+            retries: 5
 
 volumes:
-  postgres_data:
-  redis_data:
+    postgres_data:
+    redis_data:

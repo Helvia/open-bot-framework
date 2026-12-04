@@ -23,6 +23,8 @@
 
 ## Description
 
+OBF 2.0 runs the API, Kafka dispatch worker and WebSocket gateway as three isolated Node processes in one container. `npm run start:prod` and the Docker default supervise the complete stack; scale whole pods together. Per-conversation FIFO and the Direct Line acknowledgement contract are preserved. See [the DevOps startup, health and autoscaling handoff](docs/obf-stack-deployment.md), [environment example](.env.example), [Kafka guide](docs/obf-v2-kafka.md), and [production sizing](docs/obf-v2-production.md).
+
 [Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
 
 ## Project setup
