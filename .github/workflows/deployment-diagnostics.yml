@@ -2,6 +2,11 @@ name: Deployment diagnostics
 
 on:
   workflow_dispatch:
+    inputs:
+      log_certificate:
+        description: Optional base64 PEM public certificate to encrypt failing-pod logs
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -24,6 +29,18 @@ jobs:
         run: bash scripts/ci/setup-eks-tools.sh
       - name: Inspect rollout status
         run: python3 scripts/ci/inspect-rollout.py
+      - name: Collect encrypted startup diagnostics
+        if: inputs.log_certificate != ''
+        env:
+          DIAGNOSTIC_CERTIFICATE: ${{ inputs.log_certificate }}
+        run: python3 scripts/ci/encrypt-startup-diagnostics.py
+      - uses: actions/upload-artifact@v4
+        if: inputs.log_certificate != ''
+        with:
+          name: encrypted-startup-diagnostics
+          path: ${{ runner.temp }}/startup-diagnostics.cms
+          retention-days: 1
+          if-no-files-found: error
       - name: Remove temporary kubeconfig
         if: always()
         run: |
