@@ -14,13 +14,15 @@ jobs:
       - uses: actions/checkout@v3
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
           registry-url: https://npm.pkg.github.com
       - run: npm ci
         env:
           NODE_AUTH_TOKEN: ${{ secrets.PAT_TOKEN }}
       - run: npm test
+      - name: Verify compiled APM bootstrap
+        run: npm run build && node --test scripts/apm-bootstrap.test.cjs
 
   audit:
     name: Sonarqube audit
@@ -71,80 +73,36 @@ jobs:
         docker build -t $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG .
         docker push $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG
 
-    - name: Deploy to dev env
-      if: github.ref == 'refs/heads/develop'
-      uses: kodermax/kubectl-aws-eks@master
+    - name: Install deployment tools and configure cluster access
+      shell: bash
       env:
         KUBECTL_VERSION: "v1.22.0"
+        IAM_VERSION: "0.6.11"
         KUBE_CONFIG_DATA: ${{ secrets.KUBE_CONFIG_DATA_NEW }}
-        ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
-        ECR_REPOSITORY: open-bot-framework
-        IMAGE_TAG: ${{ steps.vars.outputs.sha_short }}
-        KUBE_NAMESPACE: helvia-dev
-      with:
-        args: -n $KUBE_NAMESPACE set image deployment/$ECR_REPOSITORY $ECR_REPOSITORY=$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG
+      run: bash scripts/ci/setup-eks-tools.sh
 
-    - name: Check deployment to dev env
-      if: github.ref == 'refs/heads/develop'
-      uses: kodermax/kubectl-aws-eks@master
+    - name: Deploy and wait for rollout
+      shell: bash
       env:
-        KUBECTL_VERSION: "v1.22.0"
-        KUBE_CONFIG_DATA: ${{ secrets.KUBE_CONFIG_DATA_NEW }}
         ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
         ECR_REPOSITORY: open-bot-framework
         IMAGE_TAG: ${{ steps.vars.outputs.sha_short }}
-        KUBE_NAMESPACE: helvia-dev
-      with:
-        args: -n $KUBE_NAMESPACE rollout status deployment $ECR_REPOSITORY --timeout=600s
+      run: |
+        set -euo pipefail
+        case "$GITHUB_REF_NAME" in
+          develop) namespace=helvia-dev ;;
+          staging) namespace=helvia-stg ;;
+          main) namespace=helvia ;;
+          *) echo "Unsupported deployment branch" >&2; exit 1 ;;
+        esac
+        kubectl -n "$namespace" set image "deployment/$ECR_REPOSITORY" \
+          "$ECR_REPOSITORY=$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
+        kubectl -n "$namespace" rollout status "deployment/$ECR_REPOSITORY" --timeout=600s
 
-    - name: Deploy to staging env
-      if: github.ref == 'refs/heads/staging'
-      uses: kodermax/kubectl-aws-eks@master
-      env:
-        KUBECTL_VERSION: "v1.22.0"
-        KUBE_CONFIG_DATA: ${{ secrets.KUBE_CONFIG_DATA_NEW }}
-        ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
-        ECR_REPOSITORY: open-bot-framework
-        IMAGE_TAG: ${{ steps.vars.outputs.sha_short }}
-        KUBE_NAMESPACE: helvia-stg
-      with:
-        args: -n $KUBE_NAMESPACE set image deployment/$ECR_REPOSITORY $ECR_REPOSITORY=$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG
-
-    - name: Check deployment to staging env
-      if: github.ref == 'refs/heads/staging'
-      uses: kodermax/kubectl-aws-eks@master
-      env:
-        KUBECTL_VERSION: "v1.22.0"
-        KUBE_CONFIG_DATA: ${{ secrets.KUBE_CONFIG_DATA_NEW }}
-        ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
-        ECR_REPOSITORY: open-bot-framework
-        IMAGE_TAG: ${{ steps.vars.outputs.sha_short }}
-        KUBE_NAMESPACE: helvia-stg
-      with:
-        args: -n $KUBE_NAMESPACE rollout status deployment $ECR_REPOSITORY --timeout=600s
-
-    - name: Deploy to production env
-      if: github.ref == 'refs/heads/main'
-      uses: kodermax/kubectl-aws-eks@master
-      env:
-        KUBECTL_VERSION: "v1.22.0"
-        KUBE_CONFIG_DATA: ${{ secrets.KUBE_CONFIG_DATA_NEW }}
-        ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
-        ECR_REPOSITORY: open-bot-framework
-        IMAGE_TAG: ${{ steps.vars.outputs.sha_short }}
-        KUBE_NAMESPACE: helvia
-      with:
-        args: -n $KUBE_NAMESPACE set image deployment/$ECR_REPOSITORY $ECR_REPOSITORY=$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG
-
-    - name: Check deployment to production env
-      if: github.ref == 'refs/heads/main'
-      uses: kodermax/kubectl-aws-eks@master
-      env:
-        KUBECTL_VERSION: "v1.22.0"
-        KUBE_CONFIG_DATA: ${{ secrets.KUBE_CONFIG_DATA_NEW }}
-        ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
-        ECR_REPOSITORY: open-bot-framework
-        IMAGE_TAG: ${{ steps.vars.outputs.sha_short }}
-        KUBE_NAMESPACE: helvia
-      with: 
-        args: -n $KUBE_NAMESPACE rollout status deployment $ECR_REPOSITORY --timeout=600s
+    - name: Remove temporary kubeconfig
+      if: always()
+      shell: bash
+      run: |
+        if [[ -n "${KUBECONFIG:-}" ]]; then
+          rm -f -- "$KUBECONFIG"
+        fi
