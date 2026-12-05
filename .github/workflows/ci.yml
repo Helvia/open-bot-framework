@@ -21,6 +21,8 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.PAT_TOKEN }}
       - run: npm test
+      - name: Verify compiled APM bootstrap
+        run: npm run build && node --test scripts/apm-bootstrap.test.cjs
 
   audit:
     name: Sonarqube audit
