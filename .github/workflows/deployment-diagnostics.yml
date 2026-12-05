@@ -3,6 +3,20 @@ name: Deployment diagnostics
 on:
   workflow_dispatch:
     inputs:
+      namespace:
+        description: Namespace to inspect (read only)
+        required: true
+        default: helvia-dev
+        type: choice
+        options:
+          - helvia-dev
+          - helvia-stg
+          - helvia
+      watch_seconds:
+        description: Watch bot health for 0-300 seconds; fail on readiness loss or new restarts
+        required: false
+        default: '0'
+        type: string
       log_certificate:
         description: Optional base64 PEM public certificate to encrypt failing-pod logs
         required: false
@@ -13,9 +27,11 @@ permissions:
 
 jobs:
   inspect:
-    name: Inspect helvia-dev OBF (read only)
+    name: Inspect OBF and bot health (read only)
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
+    env:
+      DIAGNOSTIC_NAMESPACE: ${{ inputs.namespace }}
     steps:
       - uses: actions/checkout@v4
       - uses: aws-actions/configure-aws-credentials@v1-node16
@@ -29,6 +45,13 @@ jobs:
         run: bash scripts/ci/setup-eks-tools.sh
       - name: Inspect rollout status
         run: python3 scripts/ci/inspect-rollout.py
+      - name: Inspect bot baseline
+        run: python3 scripts/ci/watch-bot-health.py
+      - name: Watch bot health
+        if: inputs.watch_seconds != '0' && inputs.watch_seconds != ''
+        env:
+          WATCH_SECONDS: ${{ inputs.watch_seconds }}
+        run: python3 scripts/ci/watch-bot-health.py
       - name: Collect encrypted startup diagnostics
         if: inputs.log_certificate != ''
         env:

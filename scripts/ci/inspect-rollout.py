@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
 """Read only status for the OBF development deployment; never dump pod specs/logs."""
 import json
+import os
 import subprocess
+
+
+NAMESPACE = os.environ.get("DIAGNOSTIC_NAMESPACE", "helvia-dev")
+if NAMESPACE not in {"helvia", "helvia-dev", "helvia-stg"}:
+    raise ValueError("Unsupported diagnostic namespace")
 
 
 def get(*args):
     return json.loads(subprocess.check_output(
-        ["kubectl", "--request-timeout=30s", "-n", "helvia-dev", "get", *args, "-o", "json"],
+        ["kubectl", "--request-timeout=30s", "-n", NAMESPACE, "get", *args, "-o", "json"],
         text=True,
     ))
 

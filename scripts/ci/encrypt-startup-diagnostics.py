@@ -8,8 +8,13 @@ import subprocess
 import tempfile
 
 
+NAMESPACE = os.environ.get("DIAGNOSTIC_NAMESPACE", "helvia-dev")
+if NAMESPACE not in {"helvia", "helvia-dev", "helvia-stg"}:
+    raise ValueError("Unsupported diagnostic namespace")
+
+
 def run(*args):
-    return subprocess.run(["kubectl", "--request-timeout=30s", "-n", "helvia-dev", *args], capture_output=True, text=True, timeout=40)
+    return subprocess.run(["kubectl", "--request-timeout=30s", "-n", NAMESPACE, *args], capture_output=True, text=True, timeout=40)
 
 
 def main():
