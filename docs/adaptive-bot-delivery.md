@@ -8,6 +8,22 @@ This opt-in experiment implements a two-input learned response surface: actual b
 `BOT_ADAPTIVE_STRATEGY=latency` preserves the previous 5% probing / early latency-retreat
 algorithm for comparison and rollback. Adaptive delivery itself remains opt-in.
 
+Setting only `BOT_ADAPTIVE_ENABLED=true` includes reply-pressure protection and
+bounded recovery automatically. No other adaptive environment variables are
+required. Defaults are 8 requests/s initially, 2-second observation windows,
+15-second slow-reply grace, a 30-second actual-reply deadline and five minutes of
+confidence in recently proven capacity. The guard preserves healthy capacity
+through quiet periods, permits bounded probes from fresh replies without calling
+pending work successful, and keeps completed learning from waiting behind an
+unrelated slow LLM reply. See [recovery behavior and measurements](careful-adaptive-delivery.md).
+
+The error-only discovery description below applies when
+`BOT_ADAPTIVE_GUARD_ENABLED=false`. With the default guard, exploration is at most
+10% and recovery toward recently proven capacity at most 25%, with at least two
+healthy observation windows. Broad delay or aged-pending pressure can hold or
+reduce admission before a reply is classified as failed. Smaller configured
+growth limits still apply. Elastic worker slots remain a separate opt-in.
+
 The **probe discovers** capacity; the **surface learns** a separate operating
 recommendation per bot connection. Completed, demand-backed probes train the mapping
 from actual reply delay and failure fraction to observed supported rates. The model
@@ -112,7 +128,7 @@ in 5 ms and replies in 680–740 ms. Starts are aligned within the two-second Re
 observation window to keep the first probe's timing comparable. `OBF_TEST_DIST`
 selects the same compiled build for API, gateway and workers when comparing builds.
 
-Aligned fresh-model comparison (2026-12-09, isolated helvia-private):
+Aligned fresh-model comparison (local benchmark on an isolated host):
 
 | Measurement | Previous admission | FIFO admission |
 | --- | ---: | ---: |
@@ -128,7 +144,7 @@ Two additional fresh-model runs with FIFO admission had maximum reply times of
 1,912 and 1,941 ms, with zero failures. Their workload started at a different phase
 within the observation window, delaying the first upward probe by two seconds;
 these were not used as the aligned throughput comparison above. The full API
-benchmark reproduced the long tail rather than the production ten-second cutoff;
+benchmark reproduced the long tail rather than a full ten-second client timeout;
 the separate deterministic Redis contention fixture reproduced starvation beyond
 ten seconds. These are isolated measurements, not a production latency guarantee.
 
@@ -182,6 +198,10 @@ Models are polled in rotating batches of 64 connections per worker tick, with bo
 
 ## Local experiment
 
+For successful HTTP ACKs followed by load-dependent delay and missing callbacks,
+see the [silent-overload emulator](silent-overload-emulator.md). It exercises real
+reply-timeout feedback without changing the controller or sending production traffic.
+
 Use `OBF_TEST_REDIS_URI=redis://127.0.0.1:16379/13 OBF_TEST_KAFKA_BROKERS=127.0.0.1:19092 node load-tests/resilience/adaptive-delivery.cjs <output-directory>` after building. The harness requires loopback Redis/Kafka, creates isolated topics/prefixes, starts a real API, gateway and two workers, and accepts only its local bot callback origins. It exercises fast replies with slow ACKs, increasing processing delay, a gradual rate-dependent reply delay, and fast replies selectively lost during an overload phase. `TEST_ADAPTIVE_CASE` selects one case and `TEST_ADAPTIVE_SECONDS` overrides its traffic duration. It records model snapshots and worker-slot counts for inspection. Production is not part of this test.
 
 ## Paired discovery experiment
@@ -193,11 +213,11 @@ windows. Set `TEST_ADAPTIVE_STRATEGY=latency` or `errors` to compare the same wo
 The error-boundary emulator returns 502 above 32 received attempts/second, temporarily
 reduces that limit to 16 between seconds 35 and 55, then restores it. Retries count
 against the emulated capacity. These are explicit simulation parameters, not inferred
-limits of the production bot. Both strategies use isolated Kafka topics and Redis
+limits of any real bot. Both strategies use isolated Kafka topics and Redis
 prefixes. The healthy-jitter case has no injected overload errors.
 
 
-### Isolated comparison, 2026-12-09
+### Isolated comparison
 
 Both policies started at 8 requests/second with 50 closed-loop clients, two workers
 with 12 execution slots each, two-second observation windows, a 5 ms HTTP ACK and
