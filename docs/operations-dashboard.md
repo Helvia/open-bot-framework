@@ -4,12 +4,56 @@ The admin UI opens at `/`. It includes per-connection adaptive delivery
 charts, a controller decision timeline and fleet capacity. Bot connections,
 credentials and WebChat remain available through the navigation.
 
-No additional environment variables, database migrations, Redis clients or
-infrastructure are required. Build with `npm run build:all` and launch with
+No additional environment variables, Redis clients or infrastructure are
+required. Live advanced settings add the `adaptive_settings` table through the
+included startup migration. Build with `npm run build:all` and launch with
 `npm run start:prod`. Each API process publishes its local stack sample every
-five seconds. Adaptive history requires `BOT_ADAPTIVE_ENABLED=true`; the normal
-error strategy and enabled guard provide the completion-window measurements.
+five seconds. Adaptive history requires adaptive delivery to be enabled through
+`BOT_ADAPTIVE_ENABLED=true` or the per-connection advanced settings.
 Whole-pod capacity requires the stack launcher (`OBF_STACK_MODE=1`).
+
+## Advanced throughput settings
+
+Select a bot connection, then expand **Advanced throughput settings** beneath
+the connection selector. The panel warns: **Do NOT change these settings unless
+you know what you are doing.** Changes require reviewing the before/after values,
+acknowledging the warning, and choosing **Save and apply**. Merely opening the
+panel or loading defaults/history does not change traffic.
+
+Live controls cover Adaptive / Fixed mode, fixed sending rate, minimum and cold-start allowances,
+pending-reply limits and deadlines, failure backoff and fallback, growth holds,
+recovery steps, discovery steps, demand qualification, learning half-lives, and
+delay sensitivity. Field descriptions include units, valid ranges and effective
+deployment defaults. The minimum allowance cannot be set below **10 msg/s**.
+An initial allowance change affects new models only; changing settings preserves
+existing learning. Deadlines of already admitted requests remain unchanged.
+
+Settings apply to the selected connection across all workers, not to each pod
+individually. Database overrides take precedence over deployment defaults. The
+API publishes revisioned configuration through the existing Redis connection;
+workers cache it for one second. A five-second reconciliation loop republishes
+durable settings after Redis loss. Under healthy infrastructure, allow up to six
+seconds for propagation. A pending status means the database save succeeded but
+runtime publication has not been confirmed; it is not an all-worker acknowledgement.
+
+The last 20 saved revisions include the configured admin identity, timestamp,
+overrides and resolved values. **Load into form** prepares an earlier revision
+for review; **Restore defaults in form** prepares removal of the overrides.
+Neither applies until saved. Concurrent edits return a conflict rather than
+overwriting another session. The API requires the existing admin JWT; bot and
+Direct Line tokens cannot read or write these settings.
+
+Live tuning is available for regular HTTP bot connections using the operator or equilibrium
+controller. Dummy endpoints bypass it. Strategy, observation window and history
+retention are read-only deployment settings. Process roles, Kafka topology,
+worker resource limits, HTTP retry/Retry-After policy and transport timeouts stay
+deployment configuration; they are not controller tuning values. Keep deployment
+defaults consistent across replicas.
+
+The migration adds only the new configuration table and a cascading foreign key
+to the bot connection. It is tested against PostgreSQL, including repeat startup.
+The MySQL migration variant is provided but has not been integration-tested.
+No additional migration is needed for subsequent dashboard edits.
 
 ## Reading the graphs
 
@@ -97,3 +141,27 @@ frontend builds, TypeScript and targeted lint. Browser outage testing verified
 that failed telemetry reads retain the last samples with an explicit alert and
 recover after the API returns. The test Redis and owned runtime processes were
 removed after verification; no production deployment was made.
+
+### Fixed mode
+
+Choosing **Fixed** disables automatic adaptation and uses an explicit per-connection
+sending rate (default 10 msg/s, range 10–100,000), shared across workers through
+Redis with a burst allowance of one. It does not force traffic when demand is low.
+Existing deployment endpoint caps, Retry-After/cooldowns and per-conversation
+ordering still apply, so achieved throughput can be lower than the configured rate.
+With the equilibrium strategy, disabling adaptation now defaults to this 10/s cap
+instead of bypassing admission when the deployment endpoint cap is zero. Legacy
+strategies retain their deployment-configured limiter. Switching back to Adaptive
+preserves learned history. Pending adaptive observations retain their deadlines.
+The dashboard mode comes from current configuration even before any traffic, not
+from the environment default or an old chart sample.
+
+## Operator policy in 2.2.0
+
+The operator controller displays incoming demand, sending allowance, completed
+reply rate, successful-batch rate, dangerous boundary, current mode and decision
+reason. Advanced controls expose only the applicable admission fields: enabled,
+fixed rate, minimum rate, cold start, reply deadline and maximum pending replies.
+Earlier equilibrium-specific overrides remain readable for rollback but do not
+control operator transitions. The exact ramp, hold and emergency timings are
+listed in [the operator plan](operator-policy-plan.md).

@@ -1,8 +1,26 @@
+import { initialOperator } from '../dispatch/operator-policy';
 import { connectionSample, fleetSample, podSample, PodSample } from './dashboard-metrics';
 import { initialModel } from '../dispatch/adaptive-policy';
+import { initialEquilibrium } from '../dispatch/equilibrium-policy';
 import { StackHealthService } from '../health/stack-health.service';
 
 describe('operations metric semantics', () => {
+    it('reports the default policy without displaying stale pre-upgrade pressure state', () => {
+        const model = {
+            ...initialModel(15, 10),
+            equilibrium: { ...initialEquilibrium(15), healthyRate: 20, baselineMs: 8000, mode: 'recover' as const }
+        };
+        expect(connectionSample(model, [], 0, 3, 2000, true, 60000)).toMatchObject({
+            controller: 'equilibrium',
+            mode: 'recover',
+            healthyAverage: 20,
+            learnedReplyMs: 8000,
+            verifiedRate: null,
+            growthAllowed: false,
+            holdUntil: 0,
+            reductions: null
+        });
+    });
     const pod = (id: string, at: number, load: number | null): PodSample => ({
         id,
         at,
@@ -111,4 +129,13 @@ describe('operations metric semantics', () => {
         expect(point.controllerAt).toBe(24000);
         expect(point.meanMs).toBeNull();
     });
+});
+
+it('shows full operator queued demand rather than only workers currently polling admission', () => {
+    const model = {
+        ...initialModel(36),
+        operator: { ...initialOperator(36), waiting: 1200, demand: 30, knownSafeRate: 36 }
+    };
+    const point = connectionSample(model, [], 300, 24, 2000, true, Date.now());
+    expect(point).toMatchObject({ controller: 'operator', waiting: 1200, demand: 30, healthyAverage: 36 });
 });

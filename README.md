@@ -61,6 +61,7 @@ Bots and chat front ends built for Microsoft Bot Framework expect two HTTP surfa
 - **Experimental adaptive delivery** (opt-in): learns a per-bot sending rate from actual reply delay and failure rate. Enabling it includes reply-pressure protection and bounded recovery toward recently proven capacity, with optional elastic worker slots.
 - **Horizontally scalable gateways**: replies are stored in Redis streams and fanned out by pub/sub, so any replica can receive a bot callback and any gateway can hold the client's socket. Reconnecting clients replay what they missed.
 - **Operations dashboard at `/`**: per-connection throughput, actual reply latency, backpressure, decision reasons and fleet capacity, with bounded shared Redis history. See [the dashboard guide](docs/operations-dashboard.md).
+- **Advanced live tuning**: review and save per-connection adaptive rate, recovery, backoff and learning settings from Operations without a release. Includes persistent revisions, history and a minimum 10 msg/s allowance. See [advanced settings](docs/operations-dashboard.md#advanced-throughput-settings).
 - **Admin UI** (React + Vite) served by the API, plus an admin REST API protected by a bcrypt-hashed admin password and JWT.
 - **Attachments** stored in any S3-compatible object store.
 - **Database agnostic schema**: TypeORM migrations for PostgreSQL and MySQL, run automatically at API startup.
@@ -507,25 +508,27 @@ Rate-limit counters live in Redis, so limits hold across replicas.
 </details>
 
 <details>
-<summary><strong>Experimental adaptive delivery</strong></summary>
+<summary><strong>Adaptive delivery</strong></summary>
 
 | Variable | Default | Description |
 | --- | --- | --- |
 | `BOT_ADAPTIVE_ENABLED` | `false` | Enables learned per-connection rate control. Replaces the static rate cap when on. |
-| `BOT_ADAPTIVE_STRATEGY` | `errors` | `errors` (error-boundary discovery) or `latency` (previous latency-retreat policy). |
+| `BOT_ADAPTIVE_STRATEGY` | `operator` | Additive demand-following probes and transport/missing-reply pushback. `equilibrium`, `errors` and `latency` explicitly select earlier policies. |
 | `BOT_ADAPTIVE_MIN_RATE` | `10` | Minimum adaptive allowance per bot connection, shared across replicas. May be raised, but cannot be below 10 messages/sec. |
-| `BOT_ADAPTIVE_INITIAL_RATE` | `10` | Starting probe rate per bot connection; raised to the minimum if configured lower. |
+| `BOT_ADAPTIVE_INITIAL_RATE` | `20` | Starting probe rate per bot connection; raised to the minimum if configured lower. |
 | `BOT_ADAPTIVE_GUARD_ENABLED` | `true` | Includes reply-pressure protection and recovery in adaptive `errors` mode. Set `false` for the previous error-only policy. |
-| `BOT_ADAPTIVE_SLOW_REPLY_GRACE_MS` | `15000` | Age warning for pending replies; does not classify them as failures. |
+| `BOT_ADAPTIVE_SLOW_REPLY_GRACE_MS` | `15000` | Legacy `errors` policy age warning; does not classify replies as failures. |
 | `BOT_ADAPTIVE_REPLY_TIMEOUT_MS` | `30000` | Deadline for a missing actual bot reply. |
-| `BOT_ADAPTIVE_CAPACITY_TTL_MS` | `300000` | Lifetime of recently demonstrated capacity; quiet traffic cannot renew it. |
+| `BOT_ADAPTIVE_CAPACITY_TTL_MS` | `300000` | Legacy `errors` policy lifetime of recently demonstrated capacity. |
 | `DISPATCH_ELASTIC_ENABLED` | `false` | Elastic worker slots between `DISPATCH_CONCURRENCY` and `DISPATCH_MAX_CONCURRENCY`. |
 | `DISPATCH_MAX_CONCURRENCY` | `max(DISPATCH_CONCURRENCY, 64)` | Upper bound for elastic slots. |
 | `DISPATCH_WORKER_RSS_LIMIT_MB` | `256` | Worker memory pressure threshold for elastic scaling. |
 
 Adaptive allowance never falls below **10 messages/sec per bot connection** by default, including failure backoff, reply-pressure retreats, quiet-traffic revalidation, and the legacy latency policy. Existing Redis models below the floor are repaired automatically without clearing learned history. The floor limits throttling; it neither guarantees 10 replies/sec nor forces traffic without demand. It also means adaptive rate control cannot protect a bot by pacing below that minimum; pending limits, retry backoff, and cooldowns still apply. Use the same `BOT_ADAPTIVE_MIN_RATE` on every replica.
 
-Set only `BOT_ADAPTIVE_ENABLED=true` to activate adaptive delivery with these code defaults; additional adaptive environment variables are optional overrides. Exploration and recovery steps are at most 25%, limited further by a budget for extra outstanding replies; both require fresh healthy evidence. Small probes retain statistical evidence, and quiet traffic retains recent demonstrated capacity. A learned reply-age distribution distinguishes expected slow LLM replies from an excess of pending replies, alongside the 15-second warning grace. Neither shortens the 30-second reply deadline. Elastic worker slots remain a separate opt-in.
+Set only `BOT_ADAPTIVE_ENABLED=true` to activate the default operator policy. Initial discovery adds 2 msg/s each second toward demand (plus 5 msg/s when queued); near-capacity probes add 2 every two seconds. Transport failures hold or step down the rate. Missing replies trigger 10 msg/s emergency cuts, at most once every five seconds, with a minimum allowance of 10 msg/s. Recovery requires ten error-free seconds and actual replies to post-cut traffic, then approaches a fully successful batch's demonstrated rate. Legitimate slow replies do not reduce allowance before their deadline. Elastic worker slots remain a separate opt-in. See the [operator plan and rollout](docs/operator-policy-plan.md) and [runtime validation](docs/operator-runtime-validation.md).
+
+The first operator admission starts its state at the configured initial allowance, without treating old allowances as healthy proof. Counters, pending correlation and the shared token budget remain; the prior model is retained at `<model-key>:pre-operator` for the configured retention period. Operator state, healthy evidence and the dangerous boundary survive worker restarts and expire with the model's existing retention. All replicas must use the same strategy. Advanced settings expose applicable admission controls; the previous equilibrium tuning controls do not alter the operator's tested transition rules. The new durable settings table is installed by the normal startup migrations.
 
 The remaining `BOT_ADAPTIVE_*` tuning variables are listed in [`.env.example`](.env.example) and explained in [docs/adaptive-bot-delivery.md](docs/adaptive-bot-delivery.md). See [measured recovery gains and tradeoffs](docs/careful-adaptive-delivery.md#recovery-verification-on-2026-12-10), including the slower all-LLM initial ramp and remaining first-burst losses.
 
