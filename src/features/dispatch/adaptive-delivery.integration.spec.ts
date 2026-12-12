@@ -2,13 +2,21 @@ import { ConfigService } from '@nestjs/config';
 import { randomUUID } from 'crypto';
 import Redis from 'ioredis';
 import { AdaptiveDelivery, AdaptiveDispatch } from './adaptive-delivery';
-import { AdaptiveModel, ReplyObservation } from './adaptive-policy';
+import { AdaptiveModel, initialModel, ReplyObservation } from './adaptive-policy';
 import { ReplyPressureObservation } from './reply-pressure-policy';
 import { ActivityStoreService } from '../directline/activity-store.service';
 import { Activity } from 'botframework-schema';
 import { RedisCommands } from '../redis/redis-commands';
+import { initialEquilibrium } from './equilibrium-policy';
 const integration = process.env.OBF_TEST_REDIS_URI ? describe : describe.skip;
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+// ConfigService.set also writes process.env. Isolate cases so a previous strategy
+// selection cannot make a supposed default-controller test exercise another policy.
+const adaptiveEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.startsWith('BOT_ADAPTIVE_')));
+function restoreAdaptiveEnv() {
+    for (const key of Object.keys(process.env)) if (key.startsWith('BOT_ADAPTIVE_')) delete process.env[key];
+    Object.assign(process.env, adaptiveEnv);
+}
 integration('adaptive actual-reply correlation and distributed learning', () => {
     let redis: Redis, peer: Redis, prefix: string, a: AdaptiveDelivery, b: AdaptiveDelivery;
     const config = () =>
@@ -34,6 +42,7 @@ integration('adaptive actual-reply correlation and distributed learning', () => 
         await redis.ping();
     });
     afterEach(async () => {
+        restoreAdaptiveEnv();
         const keys = await redis.keys(`${prefix}:*`);
         if (keys.length) await redis.del(...keys);
         await Promise.all([redis.quit(), peer.quit()]);
@@ -61,6 +70,26 @@ integration('adaptive actual-reply correlation and distributed learning', () => 
         c.set('BOT_ADAPTIVE_REPLY_TIMEOUT_MS', '30000');
         return c;
     };
+    it('shares the ten-per-second outage gate and rejects excess admission immediately', async () => {
+        const c = guarded();
+        c.set('BOT_ADAPTIVE_STRATEGY', 'equilibrium');
+        a = new AdaptiveDelivery(redis, c, prefix);
+        b = new AdaptiveDelivery(peer, c, prefix);
+        const seed = data('outage');
+        const m = { ...initialModel(10, 10), equilibrium: { ...initialEquilibrium(10), mode: 'outage' as const } };
+        await redis.set(`${a.key(seed)}:model`, JSON.stringify(m));
+        const started = Date.now();
+        const results = await Promise.all(
+            Array.from({ length: 60 }, (_, i) => (i % 2 ? a : b).acquire(data('outage')))
+        );
+        expect(results.every(x => x === 0 || x === -1)).toBe(true);
+        expect(results.filter(x => x === -1).length).toBeGreaterThan(40);
+        expect(results.filter(x => x === 0).length).toBeLessThanOrEqual(1 + Math.ceil((Date.now() - started) / 100));
+        expect(await a.failFastOutage(seed)).toBe(true);
+        const stored = JSON.parse((await redis.get(`${a.key(seed)}:model`))!) as AdaptiveModel;
+        expect(stored.rate).toBe(10);
+        expect(await redis.zcard(`${a.key(seed)}:admission`)).toBe(0);
+    });
     it('collects nonoverlapping completion counts and bounded age evidence from Redis time', async () => {
         const base = `${prefix}:age-test`;
         const time = await redis.time();
@@ -116,8 +145,9 @@ integration('adaptive actual-reply correlation and distributed learning', () => 
         await reply(item);
         const base = a.key(item);
         const model = JSON.parse((await redis.get(`${base}:model`))!) as AdaptiveModel;
-        expect(model.guard).toBeDefined();
-        expect(model.recovery?.capacityTtlMs).toBe(300000);
+        expect(model.operator?.mode).toBe('ramp');
+        expect(a.strategy).toBe('operator');
+        expect(a.operatorEnabled).toBe(true);
         expect(await redis.hget(`${base}:generation:0`, 'ok')).toBe('1');
         expect(await redis.zcard(`${base}:pending`)).toBe(0);
     });
@@ -598,8 +628,8 @@ integration('adaptive actual-reply correlation and distributed learning', () => 
         expect(await redis.zcard(`${base}:admission`)).toBe(0);
         expect(await redis.zcard(`${base}:pending`)).toBe(0);
     });
-    it('defaults to error-boundary probing and validates the new controls', () => {
-        expect(new AdaptiveDelivery(redis, new ConfigService(), prefix).strategy).toBe('errors');
+    it('defaults to operator probing and validates strategy controls', () => {
+        expect(new AdaptiveDelivery(redis, new ConfigService(), prefix).strategy).toBe('operator');
         expect(new AdaptiveDelivery(redis, new ConfigService(), prefix).guardEnabled).toBe(false);
         for (const [key, value] of [
             ['BOT_ADAPTIVE_STRATEGY', 'other'],

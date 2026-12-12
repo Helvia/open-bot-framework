@@ -1,3 +1,4 @@
+import { isOperatorTransportFailure } from './operator-signals';
 import { RedisCommands } from '../redis/redis-commands';
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { Consumer, EachBatchPayload } from 'kafkajs';
@@ -11,6 +12,7 @@ import { ConversationScheduler } from './conversation-scheduler';
 import { DispatchHealthService } from './dispatch-health.service';
 import { EndpointDispatchLimiter } from './endpoint-dispatch-limiter';
 import { BotDeliveryRetry } from './bot-delivery-retry';
+import { isQueueBudgetTimeout } from './queue-budget-timeout';
 import { ElasticWorkers } from './elastic-workers';
 import { monitorEventLoopDelay, performance } from 'perf_hooks';
 import apm from '../../apm';
@@ -167,7 +169,7 @@ export class DispatchWorkerService implements OnModuleInit, OnModuleDestroy {
                 if (state.entries[0]?.done) this.commitCompleted(partition, state);
         }, 1000);
         this.commitRetry.unref();
-        if (this.elastic || this.dispatch.adaptive.enabled) {
+        if (this.elastic || this.dispatch.adaptive.enabled || this.dispatch.adaptive.liveSettingsEnabled) {
             this.loop.enable();
             this.controlTimer = setInterval(() => this.controlWorkers(), 1000);
             this.controlTimer.unref();
@@ -376,8 +378,29 @@ export class DispatchWorkerService implements OnModuleInit, OnModuleDestroy {
                     while (valid() && Date.now() < deadline) {
                         const backoff = Math.max(0, nextAttemptAt - Date.now());
                         const cooldown =
-                            backoff || (await this.limiter.acquire(data.endpoint, this.dispatch.adaptive.enabled));
+                            backoff ||
+                            (await this.limiter.acquire(data.endpoint, await this.dispatch.adaptive.enabledFor(data)));
+                        if (
+                            this.dispatch.adaptive.equilibriumEnabled &&
+                            cooldown &&
+                            (await this.dispatch.adaptive.failFastOutage(data))
+                        ) {
+                            await this.dispatch.adaptive.fail(data, true);
+                            await this.finish(record, 'rejected', {
+                                attempts,
+                                detail: 'bot outage: not waiting in retry queue'
+                            });
+                            return true;
+                        }
                         const delay = cooldown || (await this.dispatch.adaptive.acquire(data, attempts > 0, deadline));
+                        if (delay < 0) {
+                            await this.dispatch.adaptive.fail(data, true);
+                            await this.finish(record, 'rejected', {
+                                attempts,
+                                detail: 'bot outage: immediate admission unavailable'
+                            });
+                            return true;
+                        }
                         if (delay === 0) break;
                         if (!waiting) {
                             waiting = true;
@@ -436,17 +459,32 @@ export class DispatchWorkerService implements OnModuleInit, OnModuleDestroy {
                 let retryable = false;
                 let status: number | undefined;
                 let retryAfter: unknown;
+                let queueBudgetTimeout = false;
+                let transportFailure = false;
+                const httpTimeout = Math.max(1, Math.min(timeout, deadline - Date.now()));
                 this.accountHttp();
                 this.activeBotRequests++;
                 try {
                     await axios.post(data.endpoint, data.activity, {
-                        timeout: Math.max(1, Math.min(timeout, deadline - Date.now())),
+                        timeout: httpTimeout,
                         maxRedirects: 0,
                         maxContentLength: 1024 * 1024,
                         headers: { 'Content-Type': 'application/json', 'Idempotency-Key': data.activity.id! }
                     });
                     outcome = 'acknowledged';
                 } catch (error) {
+                    queueBudgetTimeout =
+                        this.dispatch.adaptive.equilibriumEnabled &&
+                        isQueueBudgetTimeout(
+                            error,
+                            httpTimeout,
+                            positiveInteger(this.dispatch.config, 'BOT_HTTP_TIMEOUT_MS', 5000)
+                        );
+                    transportFailure = isOperatorTransportFailure(
+                        error,
+                        httpTimeout,
+                        positiveInteger(this.dispatch.config, 'BOT_HTTP_TIMEOUT_MS', 5000)
+                    );
                     retryable = this.retry.retryable(error);
                     if (axios.isAxiosError(error)) {
                         status = error.response?.status;
@@ -491,7 +529,8 @@ export class DispatchWorkerService implements OnModuleInit, OnModuleDestroy {
                         await sleep(Math.min(200, deadline - Date.now()));
                     }
                 }
-                if (outcome !== 'acknowledged') await this.dispatch.adaptive.fail(data);
+                if (outcome !== 'acknowledged')
+                    await this.dispatch.adaptive.fail(data, queueBudgetTimeout, transportFailure);
                 if (await this.limiter.feedback(data.endpoint, status, retryAfter)) this.overloadResponses++;
                 if (!retry) {
                     if (outcome === 'acknowledged') await this.echo(record);

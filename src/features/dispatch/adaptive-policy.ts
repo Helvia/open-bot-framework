@@ -58,6 +58,10 @@ export interface ReplyGuardState {
     revalidations: number;
 }
 export interface AdaptiveModel {
+    operator?: import('./operator-policy').OperatorState;
+    tuning?: import('./adaptive-tuning').AdaptiveTuning;
+    settingsRevision?: number;
+    equilibrium?: import('./equilibrium-policy').EquilibriumState;
     /** Configured per-connection admission floor; older policy fixtures may omit it. */
     minimumRate?: number;
     recovery?: RecoveryState;
