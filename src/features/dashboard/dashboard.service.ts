@@ -102,7 +102,7 @@ export class DashboardService implements OnModuleInit, OnModuleDestroy {
             }
             if (await this.redis.set(`${this.root}:sample-lock`, '1', 'PX', 4500, 'NX')) {
                 await this.append(`${this.root}:fleet`, fleetSample(await this.pods(), Date.now()));
-                if (this.adaptive.enabled) {
+                {
                     for (const bot of await this.connections()) {
                         if (this.stopped || bot.useDummyEndpoint) continue;
                         const base = this.base(bot);
@@ -122,7 +122,7 @@ export class DashboardService implements OnModuleInit, OnModuleDestroy {
                             Number(values[3][1]),
                             Number(values[4][1]),
                             this.adaptive.windowMs,
-                            this.adaptive.guardEnabled,
+                            this.adaptive.guardEnabled || this.adaptive.liveSettingsEnabled,
                             now
                         );
                         await this.append(`${base}:history`, point);
@@ -140,17 +140,30 @@ export class DashboardService implements OnModuleInit, OnModuleDestroy {
         if (botId && !selected) throw new NotFoundException('Bot connection not found');
         const since = String(Date.now() - minutes * 60000);
         const base = selected && this.base(selected);
-        const [pods, fleet, history, events] = await Promise.all([
+        const [pods, fleet, history, events, tuning] = await Promise.all([
             this.pods(),
             this.redis.xrange(`${this.root}:fleet`, since, '+', 'COUNT', LIMIT),
             base ? this.redis.xrange(`${base}:history`, since, '+', 'COUNT', LIMIT) : [],
-            base ? this.redis.xrevrange(`${base}:decisions`, '+', since, 'COUNT', 300) : []
+            base ? this.redis.xrevrange(`${base}:decisions`, '+', since, 'COUNT', 300) : [],
+            selected && base
+                ? this.adaptive.tuningFor({ botConnectionId: selected.id, endpoint: selected.endpoint })
+                : undefined
         ]);
         const points = decodeHistory<Point>(history);
         return {
             sampledAt: Date.now(),
             retentionMinutes: 60,
-            adaptiveEnabled: this.adaptive.enabled,
+            // Current saved configuration is authoritative even before the first sample,
+            // or when historical samples describe a previously selected delivery mode.
+            adaptiveEnabled: tuning?.enabled ?? this.adaptive.enabled,
+            deliveryMode: selected?.useDummyEndpoint
+                ? 'dummy'
+                : this.adaptive.liveSettingsEnabled
+                  ? tuning?.enabled
+                      ? 'adaptive'
+                      : 'fixed'
+                  : 'deployment',
+            fixedRate: this.adaptive.liveSettingsEnabled && tuning && !tuning.enabled ? tuning.fixedRate : null,
             stackMode: this.stack.enabled,
             bots: bots.map(({ id, handle, useDummyEndpoint }) => ({ id, handle, dummy: useDummyEndpoint === true })),
             selectedBotId: selected?.id ?? null,
