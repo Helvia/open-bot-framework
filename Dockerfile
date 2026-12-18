@@ -31,6 +31,8 @@ COPY --from=builder /app/package.json ./package.json
 COPY --from=builder /app/scripts ./scripts
 COPY --from=client-builder /app/client/dist ./client/dist
 
+USER 1000:1000
+
 EXPOSE 1986 1992
 
 ENTRYPOINT ["sh", "scripts/docker-entrypoint.sh"]

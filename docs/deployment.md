@@ -15,6 +15,8 @@ The HTTP adapter is Fastify, not Express. CORS is `origin: true` (reflects any o
 
 A React + Vite + Tailwind admin SPA lives in `client/` (npm workspace `openbot-ui`). It is built separately and served by `ServeStaticModule` from `<cwd>/client/dist` with `fallthrough: true` so client-side routes resolve to the SPA index. The Docker `production` stage copies `client/dist` from the `client-builder` stage, so the SPA ships inside the same image and is served off the HTTP port.
 
+The `production` stage runs as the image's built-in `node` user (`USER 1000:1000`), not root. Application files under `/app` stay root-owned and read-only to the process; the service writes nothing to disk and listens only on unprivileged ports, so no extra capabilities are needed. A Kubernetes pod can enforce this with `securityContext: { runAsNonRoot: true }`.
+
 ## Required Environment Variables
 
 Config is loaded by `@nestjs/config` from `['.env.local', '.env']`, in that order, with real process env taking precedence.
